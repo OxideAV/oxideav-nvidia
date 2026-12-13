@@ -761,7 +761,7 @@ impl H264NvDecoder {
     /// so the registry falls back to a software decoder.
     ///
     /// Honours `params.device_index` for CUDA device selection — see
-    /// [`NvDecoder::make_for`] for details.
+    /// `NvDecoder::make_for` for details.
     pub fn make(params: &CodecParameters) -> Result<Box<dyn oxideav_core::Decoder>> {
         NvDecoder::make_for(
             CudaVideoCodec::H264,
@@ -817,7 +817,7 @@ impl Av1NvDecoder {
 pub struct Vp9NvDecoder;
 
 impl Vp9NvDecoder {
-    /// Standard codec-registry factory. See [`NvDecoder::make_for`]
+    /// Standard codec-registry factory. See `NvDecoder::make_for`
     /// for the device_index semantics.
     ///
     /// Pre-checks NVDEC VP9 capability via `cuvidGetDecoderCaps` and
@@ -862,7 +862,7 @@ impl Vp9NvDecoder {
 pub struct Mpeg2NvDecoder;
 
 impl Mpeg2NvDecoder {
-    /// Standard codec-registry factory. See [`NvDecoder::make_for`]
+    /// Standard codec-registry factory. See `NvDecoder::make_for`
     /// for the device_index semantics.
     pub fn make(params: &CodecParameters) -> Result<Box<dyn oxideav_core::Decoder>> {
         if let Ok(caps) =

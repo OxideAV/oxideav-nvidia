@@ -121,7 +121,7 @@ pub const CUDA_VIDEO_CHROMA_FORMAT_444: u32 = 3;
 /// - eCodecType:          i32 (4)
 /// - eChromaFormat:       i32 (4)
 /// - nBitDepthMinus8:     u32 (4)
-/// - reserved1[3]:        3×u32 (12)
+/// - `reserved1[3]`:        3×u32 (12)
 /// - bIsSupported:        u8 (1)
 /// - nNumNVDECs:          u8 (1)
 /// - nOutputFormatMask:   u16 (2)
@@ -133,7 +133,7 @@ pub const CUDA_VIDEO_CHROMA_FORMAT_444: u32 = 3;
 /// - bIsHistogramSupported: u8 (1)
 /// - nCounterBitDepth:    u8 (1)
 /// - nMaxHistogramBins:   u16 (2)
-/// - reserved3[10]:       10×u32 (40)
+/// - `reserved3[10]`:       10×u32 (40)
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default)]
 pub struct CUVIDDECODECAPS {
@@ -635,8 +635,8 @@ pub const NV_ENC_PIC_FLAGS_EOS: u32 = 0x8;
 /// - 8:    device     (*mut c_void) — CUDA context handle
 /// - 16:   reserved   (*mut c_void)
 /// - 24:   apiVersion (u32) + 4-byte alignment hole
-/// - 32:   reserved1[253] (1012 bytes)
-/// - 1044: reserved2[64]  (512 bytes)
+/// - 32:   `reserved1[253]` (1012 bytes)
+/// - 1044: `reserved2[64]`  (512 bytes)
 #[repr(C)]
 pub struct NvEncOpenEncodeSessionExParams {
     pub version: u32,
@@ -702,8 +702,8 @@ impl Default for NvEncCreateBitstreamBuffer {
 /// -   8: inputBuffer (*mut c_void)
 /// -  16: bufferDataPtr (*mut c_void)
 /// -  24: pitch (u32)
-/// -  28: reserved1[251] (1004 bytes) → ends at 1032
-/// - 1032: reserved2[64]  (512 bytes) → ends at 1544
+/// -  28: `reserved1[251]` (1004 bytes) → ends at 1032
+/// - 1032: `reserved2[64]`  (512 bytes) → ends at 1544
 #[repr(C)]
 pub struct NvEncLockInputBuffer {
     pub version: u32,
@@ -750,9 +750,9 @@ impl Default for NvEncLockInputBuffer {
 /// - 112: outputStatsPtrSize (u32) + 4-byte alignment hole
 /// - 120: outputStatsPtr (*mut c_void)
 /// - 128: frameIdxDisplay (u32)
-/// - 132: reserved1[220]      (880 bytes)
-/// - 1012+ reserved2[63]      (504 bytes)
-/// - 1516+ reservedInternal[8]  (32 bytes)  → 1548 (then 4 padding to 1552)
+/// - 132: `reserved1[220]`      (880 bytes)
+/// - 1012+ `reserved2[63]`      (504 bytes)
+/// - 1516+ `reservedInternal[8]`  (32 bytes)  → 1548 (then 4 padding to 1552)
 #[repr(C)]
 pub struct NvEncLockBitstream {
     pub version: u32,
@@ -854,9 +854,9 @@ impl Default for NvEncConfig {
 /// Layout per `<nvEncodeAPI.h>`:
 /// -    0: version (u32)
 /// -    8: presetCfg (NV_ENC_CONFIG, 3584 bytes, 8-aligned)
-/// - 3592: reserved1[255] (1020 bytes)
+/// - 3592: `reserved1[255]` (1020 bytes)
 /// - 4612: 4 bytes of padding for the 8-aligned reserved2 pointer array
-/// - 4616: reserved2[64]  (512 bytes) → ends at 5128
+/// - 4616: `reserved2[64]`  (512 bytes) → ends at 5128
 #[repr(C)]
 pub struct NvEncPresetConfig {
     pub version: u32,
@@ -1070,7 +1070,7 @@ pub type PfnNvEncGetEncodeCaps = Option<
 /// Layout per `<nvEncodeAPI.h>`:
 /// - 0: version (u32)
 /// - 4: capsToQuery (u32 enum NV_ENC_CAPS)
-/// - 8: reserved[62] (248 bytes)
+/// - 8: `reserved[62]` (248 bytes)
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct NvEncCapsParam {
