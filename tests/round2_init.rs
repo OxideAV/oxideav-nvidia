@@ -10,7 +10,7 @@
 //! Linux box with NVIDIA hardware (the developer's box), and SKIP on
 //! every other CI or workstation.
 
-#![cfg(all(target_os = "linux", feature = "registry"))]
+#![cfg(all(any(target_os = "linux", target_os = "fullrust"), feature = "registry"))]
 
 use oxideav_nvidia::{Cuda, CudaVideoCodec, nvdec_caps, sys::CUDA_VIDEO_CHROMA_FORMAT_420};
 

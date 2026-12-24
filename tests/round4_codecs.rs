@@ -5,7 +5,7 @@
 //! CUDA device the tests log and return without panicking, so the
 //! file is safe to run on CI without a GPU.
 
-#![cfg(all(target_os = "linux", feature = "registry"))]
+#![cfg(all(any(target_os = "linux", target_os = "fullrust"), feature = "registry"))]
 
 use std::path::PathBuf;
 

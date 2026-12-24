@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "fullrust"))]
 //! Linux NVIDIA NVDEC + NVENC hardware decode/encode bridge.
 //!
 //! This crate is a **runtime-loaded** bridge to NVIDIA's proprietary
@@ -17,7 +17,8 @@
 //! * No bindgen, no `*-sys` crate. Symbol resolution and `CUresult` /
 //!   `NVENCSTATUS` propagation is all done by hand.
 //!
-//! The crate is gated to `cfg(target_os = "linux")` at the source
+//! The crate is gated to Linux and fullrust (`cfg(any(target_os = "linux",
+//! target_os = "fullrust"))`) at the source
 //! level: on macOS / Windows the entire crate compiles to an empty
 //! rlib, and consumers (umbrella `oxideav`) gate the `register` call
 //! behind the same cfg.

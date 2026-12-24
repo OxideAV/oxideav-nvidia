@@ -10,7 +10,7 @@
 //! See `crates/oxideav-core/src/engine.rs` for the [`HwDeviceInfo`] /
 //! [`HwCodecCaps`] schema this exercises.
 
-#![cfg(all(target_os = "linux", feature = "registry"))]
+#![cfg(all(any(target_os = "linux", target_os = "fullrust"), feature = "registry"))]
 
 #[test]
 fn engine_info_smoke_does_not_panic() {

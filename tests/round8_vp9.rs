@@ -18,7 +18,7 @@
 //! 3. The `engine_info` probe lists `vp9` alongside the other
 //!    decode-capable codecs.
 
-#![cfg(all(target_os = "linux", feature = "registry"))]
+#![cfg(all(any(target_os = "linux", target_os = "fullrust"), feature = "registry"))]
 
 use oxideav_core::{CodecId, CodecParameters};
 use oxideav_nvidia::{

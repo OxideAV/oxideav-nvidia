@@ -5,7 +5,7 @@
 //! the NVIDIA driver / no GPU the test logs and returns instead of
 //! panicking, so this file is safe to run on CI workers without a GPU.
 
-#![cfg(all(target_os = "linux", feature = "registry"))]
+#![cfg(all(any(target_os = "linux", target_os = "fullrust"), feature = "registry"))]
 
 use std::path::PathBuf;
 

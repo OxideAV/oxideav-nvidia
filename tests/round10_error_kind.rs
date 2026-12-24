@@ -13,7 +13,7 @@
 //! mapping itself, but we keep the file under the same gate as the
 //! other integration tests so the suite has a single platform story.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "fullrust"))]
 
 use oxideav_nvidia::CudaErrorKind;
 
