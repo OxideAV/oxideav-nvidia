@@ -45,8 +45,8 @@ use crate::sys::{
     self, CUDA_VIDEO_CHROMA_FORMAT_420, CudaVideoCodec, Guid, NV_ENC_CAPS_HEIGHT_MAX,
     NV_ENC_CAPS_PARAM_VER, NV_ENC_CAPS_SUPPORT_10BIT_ENCODE, NV_ENC_CAPS_WIDTH_MAX,
     NV_ENC_CODEC_AV1_GUID, NV_ENC_CODEC_H264_GUID, NV_ENC_CODEC_HEVC_GUID, NV_ENC_DEVICE_TYPE_CUDA,
-    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER, NV_ENC_SUCCESS, NV_ENCODE_API_FUNCTION_LIST_VER,
-    NVENCAPI_VERSION, NvEncCapsParam, NvEncOpenEncodeSessionExParams, NvEncodeApiFunctionList,
+    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER, NV_ENC_SUCCESS, NVENCAPI_VERSION, NvEncCapsParam,
+    NvEncOpenEncodeSessionExParams, NvEncodeApiFunctionList,
 };
 
 // ─────────────────────────── codec table ────────────────────────────────────
@@ -373,16 +373,7 @@ fn nvenc_function_table() -> Result<&'static NvEncodeApiFunctionList, String> {
 
     let res = CACHE.get_or_init(|| {
         let vt = sys::vtable().map_err(|e| format!("vtable: {e}"))?;
-        let mut fns = Box::new(NvEncodeApiFunctionList::default());
-        fns.version = NV_ENCODE_API_FUNCTION_LIST_VER;
-        let ptr = &mut *fns as *mut NvEncodeApiFunctionList as *mut c_void;
-        // SAFETY: ptr has the exact size + version stamp the driver
-        // expects; ABI verified by the size-guard in sys.rs.
-        let r = unsafe { (vt.nv_encode_api_create_instance)(ptr) };
-        if r != NV_ENC_SUCCESS {
-            return Err(format!("NvEncodeAPICreateInstance -> NVENCSTATUS {r}"));
-        }
-        Ok(Holder(fns))
+        Ok(Holder(sys::nvenc_function_list(vt)?))
     });
     res.as_ref()
         .map(|h| {

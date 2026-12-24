@@ -52,10 +52,9 @@ use crate::sys::{
     NV_ENC_INITIALIZE_PARAMS_VER, NV_ENC_LOCK_BITSTREAM_VER, NV_ENC_LOCK_INPUT_BUFFER_VER,
     NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER, NV_ENC_PIC_PARAMS_VER, NV_ENC_PIC_STRUCT_FRAME,
     NV_ENC_PRESET_CONFIG_VER, NV_ENC_PRESET_P4_GUID, NV_ENC_SUCCESS,
-    NV_ENC_TUNING_INFO_LOW_LATENCY, NV_ENCODE_API_FUNCTION_LIST_VER, NVENCAPI_VERSION, NvEncConfig,
-    NvEncCreateBitstreamBuffer, NvEncCreateInputBuffer, NvEncInitializeParams, NvEncLockBitstream,
-    NvEncLockInputBuffer, NvEncOpenEncodeSessionExParams, NvEncPicParams, NvEncPresetConfig,
-    NvEncodeApiFunctionList,
+    NV_ENC_TUNING_INFO_LOW_LATENCY, NVENCAPI_VERSION, NvEncConfig, NvEncCreateBitstreamBuffer,
+    NvEncCreateInputBuffer, NvEncInitializeParams, NvEncLockBitstream, NvEncLockInputBuffer,
+    NvEncOpenEncodeSessionExParams, NvEncPicParams, NvEncPresetConfig, NvEncodeApiFunctionList,
 };
 
 // ─────────────────────────── shared NVENC function table ──────────────────────
@@ -79,14 +78,7 @@ fn nvenc_fns() -> std::result::Result<&'static NvEncodeApiFunctionList, String> 
     let res = NVENC_FNS.get_or_init(|| {
         let vt = sys::vtable().map_err(|e| format!("nvidia vtable: {e}"))?;
 
-        let mut fns = Box::new(NvEncodeApiFunctionList::default());
-        fns.version = NV_ENCODE_API_FUNCTION_LIST_VER;
-
-        let ptr = &mut *fns as *mut NvEncodeApiFunctionList as *mut c_void;
-        let r = unsafe { (vt.nv_encode_api_create_instance)(ptr) };
-        if r != NV_ENC_SUCCESS {
-            return Err(format!("NvEncodeAPICreateInstance failed: NVENCSTATUS {r}"));
-        }
+        let fns = sys::nvenc_function_list(vt)?;
         Ok(NvEncFnsHolder { fns })
     });
 

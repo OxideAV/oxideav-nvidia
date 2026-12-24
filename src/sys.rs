@@ -1312,6 +1312,63 @@ fn load_vtable() -> Result<Vtable, String> {
     })
 }
 
+/// Calls `NvEncodeAPICreateInstance` and returns the filled function list,
+/// with every entry this crate calls made callable from this program.
+///
+/// The driver hands the entries out at run time. In a static fullrust
+/// binary such a raw pointer jumps straight into the driver with the
+/// program's own thread pointer and crashes; [`Library::wrap`] routes each
+/// one through the same trampoline as an exported symbol. On other
+/// targets the entries are left as the driver wrote them.
+pub(crate) fn nvenc_function_list(
+    vt: &'static Vtable,
+) -> Result<Box<NvEncodeApiFunctionList>, String> {
+    let mut list = Box::new(NvEncodeApiFunctionList::default());
+    list.version = NV_ENCODE_API_FUNCTION_LIST_VER;
+    let ptr = &mut *list as *mut NvEncodeApiFunctionList as *mut c_void;
+    // SAFETY: `ptr` has the exact size and version stamp the driver
+    // expects; ABI verified by the size guard in this module.
+    let r = unsafe { (vt.nv_encode_api_create_instance)(ptr) };
+    if r != NV_ENC_SUCCESS {
+        return Err(format!("NvEncodeAPICreateInstance -> NVENCSTATUS {r}"));
+    }
+    let lib = &vt._libnvenc;
+    adopt_slot(lib, &mut list.nv_enc_get_encode_guid_count)?;
+    adopt_slot(lib, &mut list.nv_enc_get_encode_guids)?;
+    adopt_slot(lib, &mut list.nv_enc_get_encode_caps)?;
+    adopt_slot(lib, &mut list.nv_enc_initialize_encoder)?;
+    adopt_slot(lib, &mut list.nv_enc_create_input_buffer)?;
+    adopt_slot(lib, &mut list.nv_enc_destroy_input_buffer)?;
+    adopt_slot(lib, &mut list.nv_enc_create_bitstream_buffer)?;
+    adopt_slot(lib, &mut list.nv_enc_destroy_bitstream_buffer)?;
+    adopt_slot(lib, &mut list.nv_enc_encode_picture)?;
+    adopt_slot(lib, &mut list.nv_enc_lock_bitstream)?;
+    adopt_slot(lib, &mut list.nv_enc_unlock_bitstream)?;
+    adopt_slot(lib, &mut list.nv_enc_lock_input_buffer)?;
+    adopt_slot(lib, &mut list.nv_enc_unlock_input_buffer)?;
+    adopt_slot(lib, &mut list.nv_enc_destroy_encoder)?;
+    adopt_slot(lib, &mut list.nv_enc_open_encode_session_ex)?;
+    adopt_slot(lib, &mut list.nv_enc_get_last_error_string)?;
+    adopt_slot(lib, &mut list.nv_enc_get_encode_preset_config_ex)?;
+    Ok(list)
+}
+
+/// Wraps one filled function-list slot; see [`nvenc_function_list`].
+fn adopt_slot<F: dlsym::SymbolType + Copy>(
+    lib: &'static Library,
+    slot: &mut Option<F>,
+) -> Result<(), String> {
+    if let Some(f) = *slot {
+        // SAFETY: the driver wrote a function of the slot's type, valid
+        // while libnvidia-encode stays loaded (the process lifetime: the
+        // vtable is never dropped).
+        let wrapped = unsafe { lib.wrap(f) }.map_err(|e| format!("NVENC function pointer: {e}"))?;
+        // SAFETY: as above.
+        *slot = Some(unsafe { wrapped.into_inner() });
+    }
+    Ok(())
+}
+
 fn open(path: &str) -> Result<Library, String> {
     // SAFETY: dlopen on a soname with no init callbacks; equivalent to
     // a normal program startup load.

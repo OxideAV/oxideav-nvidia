@@ -42,7 +42,8 @@ use crate::sys::{
     CUDA_VIDEO_DEINTERLACE_WEAVE, CUDA_VIDEO_SURFACE_FORMAT_NV12, CUVID_PKT_ENDOFSTREAM,
     CUVID_PKT_TIMESTAMP, CUVIDDECODECREATEINFO, CUVIDEOFORMAT, CUVIDPARSERDISPINFO,
     CUVIDPARSERPARAMS, CUVIDPICPARAMS, CUVIDPROCPARAMS, CUVIDSOURCEDATAPACKET, CUcontext,
-    CUvideodecoder, CUvideoparser, CudaVideoCodec,
+    CUvideodecoder, CUvideoparser, CudaVideoCodec, PfnVidDecodeCallback, PfnVidDisplayCallback,
+    PfnVidSequenceCallback,
 };
 
 /// Number of decode surfaces we ask NVDEC to keep around. The parser
@@ -107,6 +108,58 @@ impl CallbackState {
 }
 
 // ─────────────────────────── parser callbacks ─────────────────────────────────
+
+/// The parser callbacks in the form the driver calls them.
+///
+/// The parser calls back into this crate from inside
+/// `cuvidParseVideoData`. In a static fullrust binary a host function has
+/// to be entered through a trampoline that restores the program's thread
+/// pointer, so these are trampolines there, created once and kept for the
+/// life of the process like the functions they lead to. Elsewhere they are
+/// the functions themselves.
+#[derive(Clone, Copy)]
+struct ParserCallbacks {
+    sequence: PfnVidSequenceCallback,
+    decode: PfnVidDecodeCallback,
+    display: PfnVidDisplayCallback,
+}
+
+#[cfg(not(target_os = "fullrust"))]
+fn parser_callbacks() -> std::result::Result<ParserCallbacks, String> {
+    Ok(ParserCallbacks {
+        sequence: seq_callback,
+        decode: decode_callback,
+        display: display_callback,
+    })
+}
+
+#[cfg(target_os = "fullrust")]
+fn parser_callbacks() -> std::result::Result<ParserCallbacks, String> {
+    static CALLBACKS: std::sync::OnceLock<std::result::Result<ParserCallbacks, String>> =
+        std::sync::OnceLock::new();
+    CALLBACKS
+        .get_or_init(|| {
+            let ctx = dlsym::os::fullrust::context().map_err(|e| e.to_string())?;
+            // Keeps a trampoline for good: the static function it leads to
+            // never goes away either.
+            macro_rules! keep {
+                ($f:expr, $ty:ty) => {{
+                    // SAFETY: `$f` is an `extern "C"` function of type `$ty`.
+                    let callback = unsafe { ctx.callback($f as $ty) }
+                        .map_err(|e| format!("CUVID parser callback: {e}"))?;
+                    let thunk = *callback;
+                    std::mem::forget(callback);
+                    thunk
+                }};
+            }
+            Ok(ParserCallbacks {
+                sequence: keep!(seq_callback, PfnVidSequenceCallback),
+                decode: keep!(decode_callback, PfnVidDecodeCallback),
+                display: keep!(display_callback, PfnVidDisplayCallback),
+            })
+        })
+        .clone()
+}
 
 /// Sequence callback: fired once per format change. Returns 1 on
 /// success (with the requested decode-surface count); 0 on failure.
@@ -735,9 +788,10 @@ fn create_parser(
     // bAnnexb : 1 occupies the lowest bit of the packed flags word.
     params.flags = if is_annex_b { 1 } else { 0 };
     params.user_data = Arc::as_ptr(state) as *mut c_void;
-    params.pfn_sequence_callback = Some(seq_callback);
-    params.pfn_decode_picture = Some(decode_callback);
-    params.pfn_display_picture = Some(display_callback);
+    let callbacks = parser_callbacks().map_err(NvError::from_str)?;
+    params.pfn_sequence_callback = Some(callbacks.sequence);
+    params.pfn_decode_picture = Some(callbacks.decode);
+    params.pfn_display_picture = Some(callbacks.display);
     params.pfn_get_operating_point = None;
     params.pfn_get_sei_msg = None;
     params.p_ext_video_info = std::ptr::null_mut();
