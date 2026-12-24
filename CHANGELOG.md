@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.5](https://github.com/OxideAV/oxideav-nvidia/compare/v0.0.4...v0.0.5) - 2026-12-24
+
+### Other
+
+- Wrap NVENC entries and CUVID callbacks for static builds
+- Load CUDA with dlsym 0.2 and build for fullrust
+
 ## [0.0.4](https://github.com/OxideAV/oxideav-nvidia/compare/v0.0.3...v0.0.4) - 2026-12-13
 
 ### Other
