@@ -328,3 +328,96 @@ fn nvenc_av1_round_trip_gradient_5frames() {
         24.0,
     );
 }
+
+#[test]
+fn nvenc_input_checks_before_device_selection() {
+    for (format, w, h) in [
+        (PixelFormat::Yuv420P, 8, 8),
+        (PixelFormat::Nv12, 319, 240),
+        (PixelFormat::Nv21, 320, 239),
+        (PixelFormat::Rgb24, 320, 240),
+    ] {
+        let mut params = CodecParameters::video(CodecId::new("h264"));
+        params.width = Some(w);
+        params.height = Some(h);
+        params.pixel_format = Some(format);
+        assert!(matches!(
+            H264NvEncoder::make(&params),
+            Err(oxideav_core::Error::Unsupported(_))
+        ));
+    }
+}
+
+#[test]
+fn nvenc_semiplanar_inputs_keep_chroma_order_and_timing() {
+    if !cuda_available() {
+        return;
+    }
+    let (w, h) = (318, 238);
+    for (format, pair) in [
+        (PixelFormat::Nv12, [70, 190]),
+        (PixelFormat::Nv21, [190, 70]),
+    ] {
+        let mut params = CodecParameters::video(CodecId::new("h264"));
+        params.width = Some(w as u32);
+        params.height = Some(h as u32);
+        params.pixel_format = Some(format);
+        params.frame_rate = Some(Rational::new(30000, 1001));
+        let mut encoder = H264NvEncoder::make(&params).unwrap();
+        let mut f = VideoFrame {
+            pts: None,
+            planes: vec![
+                VideoPlane {
+                    stride: w,
+                    data: vec![100; w * h],
+                },
+                VideoPlane {
+                    stride: w,
+                    data: pair.repeat(w * h / 4),
+                },
+            ],
+        };
+        let mut short = f.clone();
+        short.planes[1].data.pop();
+        assert!(encoder.send_frame(&Frame::Video(short)).is_err());
+        for pts in [None, Some(17), None] {
+            f.pts = pts;
+            encoder.send_frame(&Frame::Video(f.clone())).unwrap();
+        }
+        encoder.flush().unwrap();
+        let mut stream = Vec::new();
+        for pts in [0, 17, 18] {
+            let pkt = encoder.receive_packet().unwrap();
+            assert_eq!(pkt.pts, Some(pts));
+            assert_eq!(pkt.dts, pkt.pts);
+            assert_eq!(pkt.duration, Some(1));
+            assert_eq!(pkt.time_base, TimeBase::new(1001, 30000));
+            stream.extend_from_slice(&pkt.data);
+        }
+        assert!(matches!(
+            encoder.receive_packet(),
+            Err(oxideav_core::Error::Eof)
+        ));
+        assert!(encoder.send_frame(&Frame::Video(f)).is_err());
+        drop(encoder);
+        params.pixel_format = Some(PixelFormat::Yuv420P);
+        let mut decoder = H264NvDecoder::make(&params).unwrap();
+        decoder
+            .send_packet(&Packet::new(0, TimeBase::new(1001, 30000), stream))
+            .unwrap();
+        decoder.flush().unwrap();
+        for _ in 0..3 {
+            let Frame::Video(frame) = decoder.receive_frame().unwrap() else {
+                panic!("expected video")
+            };
+            assert_eq!(frame.image_planes().len(), 3);
+            for (plane, target) in frame.image_planes().iter().zip([100, 70, 190]) {
+                assert!(
+                    plane.data[0].abs_diff(target) < 6,
+                    "{format:?}: expected {target}, got {}",
+                    plane.data[0]
+                );
+            }
+        }
+    }
+}

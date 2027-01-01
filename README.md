@@ -39,6 +39,15 @@ encode session, and pumps NV12 frames through `nvEncEncodePicture` →
 stream using the driver's P4 low-latency preset. Check the selected
 device's `engine_info()` entry for AV1 encode support.
 
+### Encoder inputs
+
+Set `CodecParameters::pixel_format` to `Yuv420P` (default), `Nv12` or
+`Nv21`. The encoder accepts padded rows. NV12 inputs go straight to
+the driver surface. NV21 chroma is swapped and planar chroma is
+interleaved during upload. Use even dimensions of at least 160 × 64.
+Unsupported sizes, formats and codec-specific options let the registry
+try another implementation.
+
 ## Error inspection
 
 `NvError::kind()` returns a typed `CudaErrorKind` over the underlying

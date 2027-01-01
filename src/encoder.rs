@@ -12,11 +12,11 @@
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, c_void};
-use std::sync::Mutex;
+mod upload;
+use upload::Upload;
 
 use oxideav_core::{
     CodecId, CodecParameters, Encoder, Error, Frame, Packet, PixelFormat, Result, TimeBase,
-    VideoFrame,
 };
 
 use crate::device::{Cuda, CudaContext, NvError};
@@ -83,7 +83,8 @@ pub struct NvEncoder {
     /// Output bitstream buffer (driver-allocated).
     output_buffer: *mut c_void,
     /// Output queue drained by `receive_packet`.
-    output_queue: Mutex<VecDeque<Packet>>,
+    output_queue: VecDeque<Packet>,
+    input_format: PixelFormat,
     /// Output codec parameters surfaced via `output_params()`.
     output_params: CodecParameters,
     /// Frame counter feeding `inputTimeStamp` when the caller doesn't
@@ -103,7 +104,7 @@ pub struct NvEncoder {
 unsafe impl Send for NvEncoder {}
 
 impl NvEncoder {
-    /// Build an encoder for `codec_guid` (H.264 or HEVC), labelled
+    /// Build an encoder for `codec_guid` (H.264, HEVC or AV1), labelled
     /// with `codec_id`, using the given profile.
     ///
     /// Honours `params.device_index`: `None` selects ordinal 0 (the
@@ -116,6 +117,29 @@ impl NvEncoder {
         codec_id: &str,
         params: &CodecParameters,
     ) -> Result<Box<dyn Encoder>> {
+        // Decline incompatible requests before opening a session so
+        // the registry can select another implementation.
+        let width = params.width.unwrap_or(320);
+        let height = params.height.unwrap_or(240);
+        if width < 160 || height < 64 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(Error::unsupported(
+                "nvidia: expected even dimensions of at least 160x64",
+            ));
+        }
+        let input_format = params.pixel_format.unwrap_or(PixelFormat::Yuv420P);
+        if !matches!(
+            input_format,
+            PixelFormat::Yuv420P | PixelFormat::Nv12 | PixelFormat::Nv21
+        ) {
+            return Err(Error::unsupported(
+                "nvidia: expected Yuv420P, NV12 or NV21 input",
+            ));
+        }
+        if !params.options.is_empty() {
+            return Err(Error::unsupported(
+                "nvidia: codec-specific encoder options are unsupported",
+            ));
+        }
         let cuda = Cuda::init().map_err(map_unsupported)?;
         let count = cuda.device_count().map_err(map_unsupported)?;
         if count == 0 {
@@ -161,10 +185,15 @@ impl NvEncoder {
         }
 
         // ── pick width / height / framerate from caller params ─────────
-        let width = params.width.unwrap_or(320).max(160);
-        let height = params.height.unwrap_or(240).max(64);
         let (fr_num, fr_den) = match params.frame_rate {
-            Some(fr) if fr.den > 0 => (fr.num as u32, fr.den as u32),
+            Some(fr)
+                if fr.num > 0
+                    && fr.den > 0
+                    && fr.num <= u32::MAX as i64
+                    && fr.den <= u32::MAX as i64 =>
+            {
+                (fr.num as u32, fr.den as u32)
+            }
             _ => (30, 1),
         };
 
@@ -303,7 +332,8 @@ impl NvEncoder {
             encoder,
             input_buffer,
             output_buffer,
-            output_queue: Mutex::new(VecDeque::new()),
+            output_queue: VecDeque::new(),
+            input_format,
             output_params,
             pts_counter: 0,
             width,
@@ -314,69 +344,12 @@ impl NvEncoder {
         }))
     }
 
-    /// Convert an I420 [`VideoFrame`] into NV12 in the locked input
-    /// buffer, given the driver-supplied destination pointer + pitch.
-    fn upload_nv12(&self, dst: *mut u8, pitch: u32, frame: &VideoFrame) -> Result<()> {
-        if frame.planes.len() < 3 {
-            return Err(Error::invalid("expected I420 frame with 3 planes"));
-        }
-        let width = self.width as usize;
-        let height = self.height as usize;
-        let chroma_w = width.div_ceil(2);
-        let chroma_h = height.div_ceil(2);
-        let pitch = pitch as usize;
-
-        // SAFETY: `dst` is valid for `pitch * (height + chroma_h)`
-        // bytes per the NVENC contract for NV12 input buffers.
-        let dst = unsafe { std::slice::from_raw_parts_mut(dst, pitch * (height + chroma_h)) };
-
-        // ── Y plane ─────────────────────────────────────────────────
-        let y = &frame.planes[0];
-        for row in 0..height {
-            let src_off = row * y.stride;
-            let dst_off = row * pitch;
-            if src_off + width > y.data.len() || dst_off + width > dst.len() {
-                continue;
-            }
-            dst[dst_off..dst_off + width].copy_from_slice(&y.data[src_off..src_off + width]);
-        }
-
-        // ── interleave U + V → UV plane ────────────────────────────
-        let u = &frame.planes[1];
-        let v = &frame.planes[2];
-        let uv_base = pitch * height;
-        for row in 0..chroma_h {
-            let u_src = row * u.stride;
-            let v_src = row * v.stride;
-            let dst_off = uv_base + row * pitch;
-            if dst_off + chroma_w * 2 > dst.len() {
-                continue;
-            }
-            for col in 0..chroma_w {
-                let uv = dst_off + col * 2;
-                let uval = if u_src + col < u.data.len() {
-                    u.data[u_src + col]
-                } else {
-                    128
-                };
-                let vval = if v_src + col < v.data.len() {
-                    v.data[v_src + col]
-                } else {
-                    128
-                };
-                dst[uv] = uval;
-                dst[uv + 1] = vval;
-            }
-        }
-        Ok(())
-    }
-
     /// Drain whatever bitstream is currently queued in `output_buffer`
     /// (called both after a normal encode and after EOS flush).
     ///
     /// Returns `Ok(true)` if a non-empty packet was queued, `Ok(false)`
     /// if the lock returned 0 bytes (signal "encoder is empty").
-    fn drain_output(&self, fns: &NvEncodeApiFunctionList, pts: i64) -> Result<bool> {
+    fn drain_output(&mut self, fns: &NvEncodeApiFunctionList, pts: i64) -> Result<bool> {
         let mut lb = NvEncLockBitstream::default();
         lb.version = NV_ENC_LOCK_BITSTREAM_VER;
         lb.output_bitstream = self.output_buffer;
@@ -416,15 +389,15 @@ impl NvEncoder {
         if data.is_empty() {
             return Ok(false);
         }
-        let pkt = Packet::new(
+        let mut pkt = Packet::new(
             0,
             TimeBase::new(self.fr_den as i64, self.fr_num as i64),
             data,
         )
         .with_pts(pts);
-        if let Ok(mut q) = self.output_queue.lock() {
-            q.push_back(pkt);
-        }
+        pkt.dts = Some(pts);
+        pkt.duration = Some(1);
+        self.output_queue.push_back(pkt);
         Ok(true)
     }
 }
@@ -476,8 +449,13 @@ impl Encoder for NvEncoder {
             Frame::Video(v) => v,
             _ => return Err(Error::invalid("expected Video frame")),
         };
+        let upload = Upload::new(
+            vf,
+            self.input_format,
+            self.width as usize,
+            self.height as usize,
+        )?;
         let pts = vf.pts.unwrap_or(self.pts_counter);
-        self.pts_counter = pts + 1;
 
         let fns = nvenc_fns().map_err(|e| Error::other(format!("nvidia: {e}")))?;
 
@@ -498,7 +476,18 @@ impl Encoder for NvEncoder {
                 r,
             ));
         }
-        let upload_result = self.upload_nv12(lk.buffer_data_ptr as *mut u8, lk.pitch, vf);
+        let pitch = lk.pitch as usize;
+        let upload_result = upload.buffer_len(pitch).and_then(|len| {
+            if lk.buffer_data_ptr.is_null() {
+                return Err(Error::other("nvidia: missing locked NV12 buffer"));
+            }
+            // SAFETY: the driver owns a locked NV12 surface with `pitch`
+            // bytes for every Y and UV row, exclusive until unlock below.
+            let dst =
+                unsafe { std::slice::from_raw_parts_mut(lk.buffer_data_ptr.cast::<u8>(), len) };
+            upload.write(dst, pitch);
+            Ok(())
+        });
         let r2 = unsafe {
             (fns.nv_enc_unlock_input_buffer.ok_or_else(|| {
                 Error::unsupported("nvidia: nvEncUnlockInputBuffer not in fn table")
@@ -519,11 +508,11 @@ impl Encoder for NvEncoder {
         pp.version = NV_ENC_PIC_PARAMS_VER;
         pp.input_width = self.width;
         pp.input_height = self.height;
-        pp.input_pitch = self.width;
+        pp.input_pitch = lk.pitch;
         pp.encode_pic_flags = 0;
         pp.frame_idx = self.pts_counter as u32;
         pp.input_time_stamp = pts as u64;
-        pp.input_duration = (self.fr_den as u64).max(1);
+        pp.input_duration = 1;
         pp.input_buffer = self.input_buffer;
         pp.output_bitstream = self.output_buffer;
         pp.completion_event = std::ptr::null_mut();
@@ -543,6 +532,9 @@ impl Encoder for NvEncoder {
         // 17 = NV_ENC_ERR_NEED_MORE_INPUT (driver wants more frames before
         // it can emit a packet — happens with B-frame presets).
         const NV_ENC_ERR_NEED_MORE_INPUT: i32 = 17;
+        if matches!(r, NV_ENC_SUCCESS | NV_ENC_ERR_NEED_MORE_INPUT) {
+            self.pts_counter = pts.saturating_add(1);
+        }
         if r == NV_ENC_ERR_NEED_MORE_INPUT {
             // Encoded data not yet available — return Ok so caller
             // keeps feeding frames.
@@ -558,9 +550,7 @@ impl Encoder for NvEncoder {
     }
 
     fn receive_packet(&mut self) -> Result<Packet> {
-        if let Ok(mut q) = self.output_queue.lock()
-            && let Some(pkt) = q.pop_front()
-        {
+        if let Some(pkt) = self.output_queue.pop_front() {
             return Ok(pkt);
         }
         Err(if self.flushed {
