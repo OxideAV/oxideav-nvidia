@@ -1,4 +1,4 @@
-//! Round-4 NVDEC HEVC/AV1 decode + NVENC H.264/HEVC encode tests.
+//! NVDEC and NVENC H.264, HEVC and AV1 hardware round trips.
 //!
 //! Gated on `cfg(all(target_os = "linux", feature = "registry"))` —
 //! everywhere else the file compiles to nothing. On a host without a
@@ -257,9 +257,12 @@ fn enc_round_trip(
         "{codec_id} encoder produced suspiciously few bytes ({})",
         bytes_out.len()
     );
-    // Optional dump to /tmp for inspection.
+    // Optional dump to the temporary directory for inspection.
     if std::env::var("NVENC_DUMP").is_ok() {
-        let path = format!("/tmp/round4_dump_{codec_id}.bin");
+        let path = format!(
+            "{}/round4_dump_{codec_id}.bin",
+            std::env::temp_dir().display()
+        );
         let _ = std::fs::write(&path, &bytes_out);
         eprintln!("{codec_id} dumped to {path}");
     }
@@ -279,23 +282,15 @@ fn enc_round_trip(
         }
     }
     eprintln!("{codec_id} decoded {} frames", decoded.len());
-    assert!(!decoded.is_empty(), "{codec_id} decoder produced no frames");
-
-    // Best-PSNR-Y across frame pairs.
-    let mut best = 0.0f64;
-    for fd in &decoded {
-        for fi in &frames_in {
-            let p = psnr_y(fi, fd, w, h);
-            if p > best {
-                best = p;
-            }
-        }
+    assert_eq!(decoded.len(), frames_in.len(), "{codec_id} frame count");
+    for (index, (orig, out)) in frames_in.iter().zip(&decoded).enumerate() {
+        let score = psnr_y(orig, out, w, h);
+        eprintln!("{codec_id} frame {index} PSNR_Y = {score:.2} dB");
+        assert!(
+            score >= min_psnr,
+            "{codec_id} frame {index} PSNR_Y {score:.2} dB below {min_psnr}"
+        );
     }
-    eprintln!("{codec_id} best PSNR_Y across decoded frames = {best:.2} dB");
-    assert!(
-        best >= min_psnr || best.is_infinite(),
-        "{codec_id} round-trip PSNR_Y too low: {best:.2} dB (want >= {min_psnr})"
-    );
 }
 
 #[test]
@@ -314,4 +309,22 @@ fn nvenc_hevc_round_trip_gradient_5frames() {
     // still well above noise floor (~6 dB for two random images),
     // confirming the round-trip pipeline is structurally intact.
     enc_round_trip(HevcNvEncoder::make, HevcNvDecoder::make, "hevc", 15.0);
+}
+
+#[test]
+fn nvenc_av1_round_trip_gradient_5frames() {
+    if !oxideav_nvidia::engine_info().first().is_some_and(|d| {
+        d.codecs
+            .iter()
+            .any(|c| c.codec == "av1" && c.encode && c.decode)
+    }) {
+        eprintln!("skipping AV1 hardware round trip on this device");
+        return;
+    }
+    enc_round_trip(
+        oxideav_nvidia::Av1NvEncoder::make,
+        Av1NvDecoder::make,
+        "av1",
+        24.0,
+    );
 }

@@ -22,7 +22,7 @@ It is a **thin runtime-loaded bridge** — no compile-time link dependency on th
 |--------------|--------------------------|---------------------------|
 | H.264        | shipped                  | shipped                   |
 | HEVC         | shipped                  | shipped                   |
-| AV1          | shipped (Blackwell+)     | planned (Ada Lovelace+)   |
+| AV1          | shipped                  | shipped                   |
 | VP9          | shipped (Maxwell GM206+) | — (no NVENC VP9 encoder)  |
 | MPEG-2       | shipped (Fermi+)         | — (no NVENC MPEG-2 encoder) |
 | MPEG-4 Pt 2  | planned                  | —                         |
@@ -35,7 +35,9 @@ codec-agnostic; the public `H264NvDecoder` / `HevcNvDecoder` /
 `CudaVideoCodec` and the parser's `bAnnexb` flag. The encoder resolves
 the NVENC vtable via `NvEncodeAPICreateInstance`, opens a CUDA-backed
 encode session, and pumps NV12 frames through `nvEncEncodePicture` →
-`nvEncLockBitstream`.
+`nvEncLockBitstream`. `Av1NvEncoder::make` emits a low-overhead AV1 OBU
+stream using the driver's P4 low-latency preset. Check the selected
+device's `engine_info()` entry for AV1 encode support.
 
 ## Error inspection
 

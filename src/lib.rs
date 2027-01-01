@@ -23,30 +23,13 @@
 //! rlib, and consumers (umbrella `oxideav`) gate the `register` call
 //! behind the same cfg.
 //!
-//! # Status
+//! With the `registry` feature, NVDEC decodes H.264, HEVC, AV1,
+//! VP9 and MPEG-2 video. NVENC encodes H.264, HEVC and AV1.
+//! Actual codec support depends on the selected GPU and driver.
+//! Use `engine_info()` to query each device's capabilities.
 //!
-//! Round 4 (this commit): NVDEC decoders for HEVC and AV1, plus NVENC
-//! encoders for H.264 and HEVC. The cuvidParser pipeline from Round 3
-//! generalises trivially across codecs — the [`decoder::NvDecoder`]
-//! struct is now codec-agnostic and the public [`decoder::H264NvDecoder`],
-//! [`decoder::HevcNvDecoder`], and [`decoder::Av1NvDecoder`] are thin
-//! wrappers around it. NVENC support follows the standard NVENC pattern:
-//! [`encoder::NvEncoder`] resolves the function table via
-//! `NvEncodeAPICreateInstance`, opens a CUDA-backed encode session, asks
-//! the driver for the default `NV_ENC_CONFIG` for a `P4` preset, and
-//! pumps NV12 frames through `nvEncEncodePicture` →
-//! `nvEncLockBitstream`.
-//!
-//! Round 3: real H.264 hardware decode end-to-end via NVDEC. The
-//! [`decoder::H264NvDecoder`] uses the cuvidParser bitstream layer
-//! (`cuvidCreateVideoParser` → `cuvidParseVideoData` with sequence /
-//! decode / display callbacks), `cuvidCreateDecoder`, and
-//! `cuvidMapVideoFrame64` + `cuMemcpyDtoH_v2` to deliver planar I420
-//! [`oxideav_core::VideoFrame`]s.
-//!
-//! Round 2: safe wrappers for CUDA driver init + device enumeration
-//! ([`device::Cuda`], [`device::CudaDevice`], [`device::CudaContext`])
-//! and an NVDEC capability query ([`nvdec::nvdec_caps`]).
+//! The CUDA wrappers and NVDEC capability query remain available
+//! with default features disabled.
 //!
 //! # Workspace policy
 //!
@@ -84,43 +67,34 @@ pub use decoder::{
 };
 
 #[cfg(feature = "registry")]
-pub use encoder::{H264NvEncoder, HevcNvEncoder, NvEncoder};
+pub use encoder::{Av1NvEncoder, H264NvEncoder, HevcNvEncoder, NvEncoder};
 
 #[cfg(feature = "registry")]
 pub use engine::engine_info;
 
 /// Register the NVDEC and NVENC factories with the codec registry.
 ///
-/// Round 4 wires up:
-///
-/// * NVDEC decoders for H.264, HEVC, and AV1
-/// * NVENC encoders for H.264 and HEVC
-///
-/// Each factory does the runtime driver-availability check and returns
-/// `Error::Unsupported` if CUDA / NVDEC / NVENC isn't usable on the
-/// host — but we still gate the registration on a successful framework
-/// dlopen at startup so the registry doesn't keep a slot reserved on
-/// systems with no NVIDIA hardware at all.
+/// Registration checks for the driver libraries. Opening a factory
+/// checks whether the selected device supports the requested codec.
 #[cfg(feature = "registry")]
 pub fn register(ctx: &mut oxideav_core::RuntimeContext) {
-    use oxideav_core::{CodecCapabilities, CodecId, CodecInfo, CodecTag};
-
-    match sys::framework() {
-        Ok(_) => {}
-        Err(e) => {
-            eprintln!("oxideav-nvidia: library unavailable, skipping registration: {e}");
-            return;
-        }
+    if let Err(e) = sys::framework() {
+        eprintln!("oxideav-nvidia: library unavailable, skipping registration: {e}");
+        return;
     }
+    register_factories(ctx);
+}
+
+#[cfg(feature = "registry")]
+fn register_factories(ctx: &mut oxideav_core::RuntimeContext) {
+    use oxideav_core::{CodecCapabilities, CodecId, CodecInfo, CodecTag};
 
     // ── H.264 decoder via NVDEC ────────────────────────────────────────────
     let h264_caps = CodecCapabilities::video("h264_nvdec")
         .with_lossy(true)
         .with_intra_only(false)
         .with_hardware(true)
-        // priority 5: lower than the platform-native VideoToolbox (10)
-        // when both are available, but well above any pure-software
-        // fallback. Adjust if VAAPI/VDPAU sit at a different rank.
+        // Lower numeric priority wins over software fallbacks.
         .with_priority(5);
 
     ctx.codecs.register(
@@ -193,7 +167,7 @@ pub fn register(ctx: &mut oxideav_core::RuntimeContext) {
             .with_engine_probe(engine::engine_info),
     );
 
-    // ── AV1 decoder via NVDEC (Blackwell+) ─────────────────────────────────
+    // ── AV1 decoder via NVDEC ─────────────────────────────────
     let av1_caps = CodecCapabilities::video("av1_nvdec")
         .with_lossy(true)
         .with_intra_only(false)
@@ -209,6 +183,21 @@ pub fn register(ctx: &mut oxideav_core::RuntimeContext) {
                 CodecTag::fourcc(b"av01"),
                 CodecTag::matroska("V_AV1"),
             ])
+            .with_engine_id("nvidia")
+            .with_engine_probe(engine::engine_info),
+    );
+
+    ctx.codecs.register(
+        CodecInfo::new(CodecId::new("av1"))
+            .capabilities(
+                CodecCapabilities::video("av1_nvenc")
+                    .with_lossy(true)
+                    .with_intra_only(false)
+                    .with_hardware(true)
+                    .with_priority(5)
+                    .with_encode(),
+            )
+            .encoder(encoder::Av1NvEncoder::make)
             .with_engine_id("nvidia")
             .with_engine_probe(engine::engine_info),
     );
@@ -265,3 +254,52 @@ pub fn register(ctx: &mut oxideav_core::RuntimeContext) {
 
 #[cfg(feature = "registry")]
 oxideav_core::register!("nvidia", register);
+
+#[cfg(all(test, feature = "registry"))]
+mod tests {
+    use oxideav_core::{CodecId, CodecTag, RuntimeContext};
+    #[test]
+    fn factories_cover_supported_codecs_without_opening_a_device() {
+        let mut ctx = RuntimeContext::new();
+        super::register_factories(&mut ctx);
+        for (id, tag, encode) in [
+            ("h264", b"avc1", true),
+            ("hevc", b"hvc1", true),
+            ("av1", b"av01", true),
+            ("vp9", b"vp09", false),
+            ("mpeg2video", b"mp2v", false),
+        ] {
+            let codec = CodecId::new(id);
+            assert!(ctx.codecs.has_decoder(&codec));
+            assert_eq!(ctx.codecs.has_encoder(&codec), encode);
+            assert!(
+                ctx.codecs
+                    .all_tag_registrations()
+                    .any(|(t, c)| *t == CodecTag::fourcc(tag) && c == &codec)
+            );
+            for imp in ctx.codecs.implementations(&codec) {
+                assert_eq!(imp.engine_id, Some("nvidia"));
+                assert!(imp.engine_probe.is_some());
+                assert!(imp.caps.hardware_accelerated);
+                assert_eq!(imp.caps.priority, 5);
+                assert_eq!(imp.caps.encode, imp.make_encoder.is_some());
+                assert_eq!(imp.caps.decode, imp.make_decoder.is_some());
+            }
+        }
+        assert_eq!(ctx.codecs.all_implementations().count(), 8);
+    }
+
+    #[test]
+    fn registration_depends_only_on_libraries() {
+        let mut ctx = RuntimeContext::new();
+        super::register(&mut ctx);
+        assert_eq!(
+            ctx.codecs.all_implementations().count(),
+            if super::sys::framework().is_ok() {
+                8
+            } else {
+                0
+            }
+        );
+    }
+}

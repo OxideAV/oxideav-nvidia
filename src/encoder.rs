@@ -5,35 +5,10 @@
 
 //! NVENC `Encoder` trait implementations.
 //!
-//! Round 4 ships H.264 and HEVC NVENC encoders built on top of the
-//! single-bootstrap `NvEncodeAPICreateInstance` entry point:
-//!
-//! 1. `NvEncodeAPICreateInstance(NV_ENCODE_API_FUNCTION_LIST*)` — fills
-//!    the function table with all the per-API-version entry points.
-//! 2. `nvEncOpenEncodeSessionEx` opens a session bound to a CUDA
-//!    context (`NV_ENC_DEVICE_TYPE_CUDA`).
-//! 3. `nvEncGetEncodePresetConfigEx` returns the default
-//!    `NV_ENC_CONFIG` for a given `(codec, preset, tuning)` triple. We
-//!    use `P4 + HIGH_QUALITY` which the driver maps to the
-//!    "balanced" tuning.
-//! 4. `nvEncInitializeEncoder` stamps the session with our chosen
-//!    width/height + frame rate + the preset config.
-//! 5. Per frame:
-//!    - `nvEncCreateInputBuffer` (cached for the encoder lifetime) →
-//!      `nvEncLockInputBuffer` to upload NV12 → `nvEncUnlockInputBuffer`.
-//!    - `nvEncEncodePicture` submits the picture. The driver may reply
-//!      `NV_ENC_SUCCESS` (encoded data ready) or
-//!      `NV_ENC_ERR_NEED_MORE_INPUT` (queued; we return `NeedMore`).
-//!    - On success, `nvEncLockBitstream` exposes the bytes; we copy
-//!      them out, `nvEncUnlockBitstream`, and queue a `Packet`.
-//! 6. `flush()` posts an EOS-flagged picture to drain the encoder.
-//!
-//! We allocate a single input + single output buffer pair. Together
-//! with the `enablePTD = 1` driver-side picture-type-decision setting,
-//! this is the simplest correct shape: one frame in, one packet out
-//! (for low-latency presets / HEVC) — buffered through several frames
-//! for B-frame-using H.264 presets, surfaced via the `NeedMore`
-//! contract.
+//! H.264, HEVC and AV1 share a single input/output buffer pair
+//! and the P4 low-latency preset. Submitted frames are uploaded as
+//! NV12 and encoded packets are copied out before unlocking the
+//! bitstream buffer. Flushing lets the caller read queued packets.
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, c_void};
@@ -137,7 +112,7 @@ impl NvEncoder {
     /// out-of-range index returns `Error::Unsupported`.
     fn make_for(
         codec_guid: Guid,
-        profile_guid: Guid,
+        profile_guid: Option<Guid>,
         codec_id: &str,
         params: &CodecParameters,
     ) -> Result<Box<dyn Encoder>> {
@@ -213,23 +188,24 @@ impl NvEncoder {
             )
         };
         if r != NV_ENC_SUCCESS {
+            let err = map_nvenc_status(fns, encoder, "nvEncGetEncodePresetConfigEx", r);
             unsafe {
                 if let Some(d) = fns.nv_enc_destroy_encoder {
                     let _ = d(encoder);
                 }
             }
-            return Err(map_nvenc_status(
-                fns,
-                encoder,
-                "nvEncGetEncodePresetConfigEx",
-                r,
-            ));
+            return Err(Error::unsupported(format!(
+                "nvidia: {codec_id} preset unavailable: {err}"
+            )));
         }
 
         // Re-stamp the version field of the embedded config.
         write_u32_at(&mut preset_cfg.preset_cfg, 0, NV_ENC_CONFIG_VER);
         // Set the profile GUID in the config (offset 4 inside NV_ENC_CONFIG).
-        write_guid_at(&mut preset_cfg.preset_cfg, 4, profile_guid);
+        // AV1 retains the driver's profile for 8-bit 4:2:0.
+        if let Some(profile) = profile_guid {
+            write_guid_at(&mut preset_cfg.preset_cfg, 4, profile);
+        }
 
         // ── initialise the encoder session ─────────────────────────────
         let mut init = NvEncInitializeParams::default();
@@ -671,7 +647,7 @@ impl H264NvEncoder {
     pub fn make(params: &CodecParameters) -> Result<Box<dyn Encoder>> {
         NvEncoder::make_for(
             NV_ENC_CODEC_H264_GUID,
-            NV_ENC_H264_PROFILE_HIGH_GUID,
+            Some(NV_ENC_H264_PROFILE_HIGH_GUID),
             "h264",
             params,
         )
@@ -685,9 +661,18 @@ impl HevcNvEncoder {
     pub fn make(params: &CodecParameters) -> Result<Box<dyn Encoder>> {
         NvEncoder::make_for(
             NV_ENC_CODEC_HEVC_GUID,
-            NV_ENC_HEVC_PROFILE_MAIN_GUID,
+            Some(NV_ENC_HEVC_PROFILE_MAIN_GUID),
             "hevc",
             params,
         )
+    }
+}
+
+/// NVENC-backed AV1 encoder producing a low-overhead OBU stream.
+pub struct Av1NvEncoder;
+
+impl Av1NvEncoder {
+    pub fn make(params: &CodecParameters) -> Result<Box<dyn Encoder>> {
+        NvEncoder::make_for(sys::NV_ENC_CODEC_AV1_GUID, None, "av1", params)
     }
 }
