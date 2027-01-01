@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.7](https://github.com/OxideAV/oxideav-nvidia/compare/v0.0.6...v0.0.7) - 2027-01-01
+
+### Added
+
+- upload NV12 and NV21 directly and validate NVENC frames before locking
+- encode AV1 with NVENC and verify all hardware factories
+
 ## [0.0.6](https://github.com/OxideAV/oxideav-nvidia/compare/v0.0.5...v0.0.6) - 2026-12-27
 
 ### Other
